@@ -478,7 +478,7 @@ function rerenderCard(i) {
 }
 
 // ---------- rest timer ----------
-const APP_VERSION = 'v26';   // keep in step with VERSION in sw.js
+const APP_VERSION = 'v38';   // keep in step with VERSION in sw.js
 let audioCtx = null;
 let sfxOut = null;     // where sound effects go: the speakers, or the bus of a queued rest alarm
 let alarmBus = null;   // the queued rest alarm, so it can be cancelled or moved
