@@ -92,7 +92,10 @@ body.reordering .excard .exhead{padding-bottom:0}
 .setrow.done input{background:var(--okbg);border-color:#24553a}
 .exfoot{display:flex;gap:8px;padding:8px 4px 4px}
 .exfoot .btn{flex:1}
-.pr{color:var(--warn);font-size:12px;font-weight:600}
+.pr{color:#f5c542;font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:4px}
+.tro{width:1.25em;height:1.25em;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-0.25em}
+.badge .tro{margin-right:3px}
+.prh .tro{color:#f5c542;margin-right:6px}
 
 /* rest bar */
 #restbar{position:fixed;left:8px;right:8px;bottom:calc(var(--navh) + var(--safeb) + 8px);background:#1d2633;border:1px solid #2f3f57;border-radius:14px;padding:10px 10px 10px 14px;z-index:15;box-shadow:0 8px 24px rgba(0,0,0,.5);overflow:hidden}
@@ -170,4 +173,6 @@ label.set input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 
 /* suggested next weight/reps: green until you change it or tick the set */
 .sets input.sug{color:var(--ok)}
+.sets input.sug.drop{color:#ff9f1c}
+.dropnote{font-size:12px;color:#ff9f1c;margin:2px 0 6px;line-height:1.35}
 .setrow input.gold{color:#ffd24a;font-weight:700;text-shadow:0 0 6px rgba(255,200,60,.55)}
