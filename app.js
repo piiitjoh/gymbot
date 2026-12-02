@@ -37,7 +37,7 @@ const BODY_SLUGS = {
   neck: ['neck'], quadriceps: ['quadriceps'], shoulders: ['front-deltoids', 'back-deltoids'], traps: ['trapezius'], triceps: ['triceps'],
 };
 const BODY_GREY = '#4a515c', BODY_INERT = '#3a3f48';
-const LEVEL_COL = ['', '#2c4a7c', '#3a68b8', '#4f8cff', '#8fb6ff'];
+const LEVEL_COL = ['', '#1a3566', '#1d4aa3', '#1f63e6', '#6f9cf5'];
 function bodyMapHTML(levels, legend) {
   if (!BODY) return '';
   const side = (k, label) => `<div class="bm"><svg viewBox="0 0 100 220" role="img" aria-label="${label}">${BODY[k].map(([slug, polys]) => {
@@ -289,16 +289,18 @@ function afterRender() {
 }
 
 // ---------- TRAIN tab ----------
+// Routines in the order you dragged them into; ones never dragged follow, by name
+const sortedRoutines = () => [...S.routines].sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.name.localeCompare(b.name, 'nb'));
 function viewTrain() {
   if (S.active) return editorHTML(S.active, 'active');
-  const rs = [...S.routines].sort((a, b) => a.name.localeCompare(b.name, 'nb'));
+  const rs = sortedRoutines();
   const lastDone = name => { const w = S.workouts.find(x => x.name === name); return w ? fmtDate(w.start) : null; };
   return `<h1 class="brand"><img src="icons/icon-192.png" alt="">Gymbot</h1>
   <button class="btn pri block" data-a="startEmpty">＋ Start empty workout</button>
   <div class="row between"><h2>Routines</h2><button class="btn sm" data-a="newRoutine">＋ New routine</button></div>
   ${rs.length ? rs.map(r => `
-    <div class="card tap" data-a="startRoutine" data-id="${r.id}">
-      <div class="row"><h3 class="grow">${esc(r.name)}</h3><button class="icon-btn" data-a="routineMenu" data-id="${r.id}">⋯</button></div>
+    <div class="card tap rcard" data-a="startRoutine" data-id="${r.id}">
+      <div class="row">${rs.length > 1 ? '<button class="draghandle rhandle" data-a="noop" aria-label="Drag to reorder">⠿</button>' : ''}<h3 class="grow">${esc(r.name)}</h3><button class="icon-btn" data-a="routineMenu" data-id="${r.id}">⋯</button></div>
       <div class="small mut ellip">${r.ex.map(e => esc(exById(e.eid).name)).join(' · ') || 'No exercises'}</div>
       ${lastDone(r.name) ? `<div class="tiny mut" style="margin-top:4px">Last: ${lastDone(r.name)}</div>` : ''}
     </div>`).join('') : '<p class="mut small">No routines yet. Create one, save a workout as a routine, or import from Strong under “More”.</p>'}`;
@@ -745,7 +747,7 @@ function viewWorkout(t) {
    <div class="row" style="margin:10px 0"><button class="btn pri grow" data-a="repeatWorkout" data-id="${w.id}">Repeat workout</button><button class="btn" data-a="editWorkout" data-id="${w.id}">Edit</button></div>
    ${w.ex.map(e => {
      const x = exById(e.eid); let n = 0;
-     return `<div class="card"><div class="row" data-a="openEx" data-id="${x.id}">${thumbHTML(x, 'thumb')}<h3 class="grow" style="color:var(--acc)">${esc(x.name)}</h3></div>
+     return `<div class="card"><div class="row" data-a="openEx" data-id="${x.id}">${thumbHTML(x, 'thumb')}<h3 class="grow acctext">${esc(x.name)}</h3></div>
      <div style="margin-top:6px">${e.sets.filter(s => s.done).map(s => {
        const lbl = s.t && s.t !== 'n' ? s.t.toUpperCase() : ++n;
        const rec = S.setPr.get(s);
@@ -820,7 +822,7 @@ function chartHTML(d) {
   const X = t => P.l + (t - t0) / (t1 - t0 || 1) * (W - P.l - P.r), Y = v => H - P.b - (v - v0) / (v1 - v0) * (H - P.t - P.b);
   const pts = d.map(p => `${X(p.t).toFixed(1)},${Y(p.v).toFixed(1)}`).join(' ');
   const grid = [0, .5, 1].map(f => { const v = v0 + (v1 - v0) * f; return `<line x1="${P.l}" x2="${W - P.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#2b303a"/><text x="${P.l - 4}" y="${Y(v) + 3}" text-anchor="end">${Math.round(v)}</text>`; }).join('');
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}">${grid}<polyline fill="none" stroke="#4f8cff" stroke-width="2" points="${pts}"/>${d.map(p => `<circle cx="${X(p.t).toFixed(1)}" cy="${Y(p.v).toFixed(1)}" r="2.5" fill="#4f8cff"/>`).join('')}
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}">${grid}<polyline fill="none" stroke="#1f63e6" stroke-width="2" points="${pts}"/>${d.map(p => `<circle cx="${X(p.t).toFixed(1)}" cy="${Y(p.v).toFixed(1)}" r="2.5" fill="#1f63e6"/>`).join('')}
    <text x="${P.l}" y="${H - 4}">${fmtDateY(t0)}</text><text x="${W - P.r}" y="${H - 4}" text-anchor="end">${fmtDateY(t1)}</text></svg>`;
 }
 
@@ -1143,7 +1145,12 @@ function toast(msg, undo) {
 const A = {
   startEmpty() { startWorkout({ id: uid(), name: timeOfDayName(), start: Date.now(), ex: [] }); },
   startRoutine(el) { startRoutine(S.routines.find(r => r.id === el.dataset.id)); },
-  newRoutine() { const r = { id: uid(), name: 'New routine', ex: [] }; S.routines.push(r); DB.put('routines', r); push({ v: 'editor', mode: 'routine', id: r.id }); },
+  noop() {},
+  newRoutine() {
+    const r = { id: uid(), name: 'New routine', ex: [] };
+    if (S.routines.some(x => x.order != null)) r.order = Math.max(...S.routines.map(x => x.order ?? -1)) + 1;   // last in a dragged list
+    S.routines.push(r); DB.put('routines', r); push({ v: 'editor', mode: 'routine', id: r.id });
+  },
   routineMenu(el) {
     const r = S.routines.find(x => x.id === el.dataset.id);
     menu([
@@ -1380,7 +1387,7 @@ document.addEventListener('click', e => {
     d.raf = requestAnimationFrame(tick);
   };
   document.addEventListener('pointerdown', e => {
-    const h = e.target.closest('.draghandle'); if (!h || e.button > 0) return;
+    const h = e.target.closest('.draghandle'); if (!h || h.classList.contains('rhandle') || e.button > 0) return;
     const ed = curEditor(); if (!ed || ed.mode === 'edit' || ed.obj.ex.length < 2) return;
     e.preventDefault();
     if (document.activeElement) document.activeElement.blur();
@@ -1407,6 +1414,55 @@ document.addEventListener('click', e => {
     card.style.transform = ''; card.classList.remove('lifted'); document.body.classList.remove('reordering');
     const ed = curEditor(); if (!ed) return;
     if (order.some((v, k) => v !== k)) { ed.obj.ex = order.map(k => ed.obj.ex[k]); persist(ed.mode, ed.obj); }
+    render();
+  };
+  document.addEventListener('pointerup', end);
+  document.addEventListener('pointercancel', end);
+})();
+// Drag a routine by its handle on the start screen to change the order of the list.
+(() => {
+  let d = null;
+  const cards = () => [...document.querySelectorAll('#main .rcard')];
+  const place = () => {
+    d.card.style.transform = 'none';
+    const top = d.card.getBoundingClientRect().top;
+    d.card.style.transform = `translateY(${d.y - d.grab - top}px)`;
+  };
+  const reorder = () => {
+    const others = cards().filter(c => c !== d.card);
+    const before = others.find(c => { const r = c.getBoundingClientRect(); return d.y < r.top + r.height / 2; });
+    const ref = before || others[others.length - 1].nextSibling;
+    if (d.card.nextSibling !== ref && d.card !== ref) d.card.parentNode.insertBefore(d.card, ref);
+    place();
+  };
+  const tick = () => {
+    if (!d) return;
+    const nav = document.getElementById('nav'), botEdge = (nav ? nav.getBoundingClientRect().top : innerHeight) - 50;
+    const v = d.y < 60 ? -Math.min(16, (60 - d.y) / 3) : d.y > botEdge ? Math.min(16, (d.y - botEdge) / 3) : 0;
+    if (v) { window.scrollBy(0, v); reorder(); }
+    d.raf = requestAnimationFrame(tick);
+  };
+  document.addEventListener('pointerdown', e => {
+    const h = e.target.closest('.rhandle'); if (!h || e.button > 0) return;
+    e.preventDefault();
+    const card = h.closest('.rcard'), r = card.getBoundingClientRect();
+    d = { card, y: e.clientY, grab: e.clientY - r.top, id: e.pointerId };
+    try { h.setPointerCapture(e.pointerId); } catch (_) {}
+    document.body.classList.add('reordering'); card.classList.add('lifted');
+    place();
+    if (navigator.vibrate) navigator.vibrate(10);
+    d.raf = requestAnimationFrame(tick);
+  });
+  document.addEventListener('pointermove', e => { if (!d || e.pointerId !== d.id) return; d.y = e.clientY; reorder(); });
+  const end = e => {
+    if (!d || (e && e.pointerId !== d.id)) return;
+    cancelAnimationFrame(d.raf);
+    const { card } = d; d = null;
+    card.style.transform = ''; card.classList.remove('lifted'); document.body.classList.remove('reordering');
+    const ids = cards().map(c => c.dataset.id), before = sortedRoutines().map(r => r.id);
+    if (ids.join() !== before.join()) {
+      ids.forEach((id, k) => { const r = S.routines.find(x => x.id === id); if (r) { r.order = k; DB.put('routines', r); } });
+    }
     render();
   };
   document.addEventListener('pointerup', end);
