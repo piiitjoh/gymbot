@@ -102,6 +102,8 @@ const S = {
   active: null, tab: 'train', stack: [], sheet: null,
   rest: null, // {end,total,eid}
   pr: new Map(), // workoutId -> [{eid,type,val}]
+  setPr: new WeakMap(), // saved set -> {kg, reps}: which numbers were a record
+  hist: new Map(), // eid -> [{kg, reps}] of every saved working set
   q: '', grp: 0, histFilter: '',
 };
 
@@ -121,16 +123,45 @@ function workingSets(w, eid) {
   return out;
 }
 // "Set 3", or "Drop set"/"Failure set", as numbered on the workout screen
-// Does this just-finished set beat every earlier set of the exercise (history and this workout)?
-// Same rules as the Records page: heavier weight, higher estimated 1RM, or more reps without weight.
-function isLiveRecord(w, eid, set) {
-  if (set.t === 'w') return false;
-  const st = exStats(eid); if (!st.n) return false;          // first time doing it is not a record
-  let kg = st.kg, rm = st.rm, reps = st.reps;
-  for (const e of w.ex) if (e.eid === eid) for (const x of e.sets) if (x !== set && x.done && x.t !== 'w') {
-    kg = Math.max(kg, x.kg || 0); rm = Math.max(rm, e1rm(x.kg, x.reps)); reps = Math.max(reps, x.reps || 0);
+// Which numbers of a set are records, judged against every earlier working set of the exercise:
+//   weight: heavier than any earlier set
+//   reps:   more reps than any earlier set at the same or a heavier weight
+//           (with a new heaviest weight: more reps than any earlier set at all)
+// Both can be true at once. The first time an exercise is done gives no records.
+// hist = sets from earlier workouts, earlier = sets done before this one in the same workout.
+function setRecord(hist, earlier, s) {
+  if (s.t === 'w' || !hist.length) return null;
+  const kg = s.kg || 0, reps = s.reps || 0;
+  let maxKg = 0, maxReps = 0, maxRepsAt = -1;
+  for (const list of [hist, earlier]) for (const p of list) {
+    if (p.kg > maxKg) maxKg = p.kg;
+    if (p.reps > maxReps) maxReps = p.reps;
+    if (p.kg >= kg && p.reps > maxRepsAt) maxRepsAt = p.reps;
   }
-  return (set.kg || 0) > kg || e1rm(set.kg, set.reps) > rm + 0.01 || (!set.kg && !kg && (set.reps || 0) > reps);
+  const w = kg > 0 && kg > maxKg;
+  const r = reps > 0 && reps > (maxRepsAt >= 0 ? maxRepsAt : maxReps);
+  return w || r ? { kg: w, reps: r } : null;
+}
+// The same for a set in the running workout: history + the sets before it in this workout.
+function liveSetRecord(w, eid, set) {
+  const hist = S.hist.get(eid) || [], earlier = [];
+  for (const e of w.ex) if (e.eid === eid) for (const x of e.sets) {
+    if (x === set) return set.done ? setRecord(hist, earlier, set) : null;
+    if (x.done && x.t !== 'w') earlier.push({ kg: x.kg || 0, reps: x.reps || 0 });
+  }
+  return null;
+}
+const isLiveRecord = (w, eid, set) => !!liveSetRecord(w, eid, set);
+const PRSET = r => r.kg && r.reps ? 'Weight + reps PR' : r.kg ? 'Weight PR' : 'Reps PR';
+// Gold on the record numbers of every done set in the running workout, updated in place while typing.
+function updateGold() {
+  const ed = curEditor(); if (!ed || ed.mode !== 'active') return;
+  document.querySelectorAll('.setrow').forEach(row => {
+    const e = ed.obj.ex[row.dataset.ei], s = e && e.sets[row.dataset.si]; if (!s) return;
+    const rec = liveSetRecord(ed.obj, e.eid, s);
+    row.querySelector('input[data-f="kg"]')?.classList.toggle('gold', !!(rec && rec.kg));
+    row.querySelector('input[data-f="reps"]')?.classList.toggle('gold', !!(rec && rec.reps));
+  });
 }
 function floatRecord(row) {
   if (!row) return;
@@ -151,10 +182,18 @@ function setLabel(w, eid, set) {
   return '';
 }
 function computePRs() {
-  S.pr = new Map();
+  S.pr = new Map(); S.setPr = new WeakMap(); S.hist = new Map();
   const best = new Map();
   const asc = [...S.workouts].sort((a, b) => a.start - b.start);
   for (const w of asc) {
+    const earlier = new Map();
+    for (const e of w.ex) for (const x of e.sets) {
+      if (!x.done || x.t === 'w') continue;
+      const ear = earlier.get(e.eid) || []; earlier.set(e.eid, ear);
+      const rec = setRecord(S.hist.get(e.eid) || [], ear, x); if (rec) S.setPr.set(x, rec);
+      ear.push({ kg: x.kg || 0, reps: x.reps || 0 });
+    }
+    for (const [eid, ear] of earlier) S.hist.set(eid, (S.hist.get(eid) || []).concat(ear));
     const evs = [];
     const seen = new Set();
     for (const e of w.ex) {
@@ -252,7 +291,7 @@ function viewTrain() {
   if (S.active) return editorHTML(S.active, 'active');
   const rs = [...S.routines].sort((a, b) => a.name.localeCompare(b.name, 'nb'));
   const lastDone = name => { const w = S.workouts.find(x => x.name === name); return w ? fmtDate(w.start) : null; };
-  return `<h1 class="brand"><img src="icons/icon-192.png" alt="">Workout</h1>
+  return `<h1 class="brand"><img src="icons/icon-192.png" alt="">Gymbot</h1>
   <button class="btn pri block" data-a="startEmpty">＋ Start empty workout</button>
   <div class="row between"><h2>Routines</h2><button class="btn sm" data-a="newRoutine">＋ New routine</button></div>
   ${rs.length ? rs.map(r => `
@@ -349,11 +388,12 @@ function exCardHTML(w, e, i, mode) {
   const rows = e.sets.map((s, j) => {
     const lbl = s.t === 'n' || !s.t ? ++n : s.t.toUpperCase();
     const p = prev && prev.sets[j];
+    const rec = mode === 'active' ? liveSetRecord(w, e.eid, s) : null;
     return `<div class="swipe"><div class="swipe-bg">Delete</div><div class="setrow ${s.done ? 'done' : ''}" data-ei="${i}" data-si="${j}">
       <button class="stype ${s.t || 'n'}" data-a="stype">${lbl}</button>
       <div class="prev">${routine ? '' : p ? esc(setStr(p)) : '–'}</div>
-      <input inputmode="decimal" data-f="kg" class="${!s.done && s.sg === 'kg' ? 'sug' : ''}" value="${s.kg ? fmtKg(s.kg) : ''}" placeholder="kg">
-      <input inputmode="numeric" data-f="reps" class="${!s.done && s.sg ? 'sug' : ''}" value="${s.reps ?? ''}" placeholder="reps">
+      <input inputmode="decimal" data-f="kg" class="${!s.done && s.sg === 'kg' ? 'sug' : ''}${rec && rec.kg ? ' gold' : ''}" value="${s.kg ? fmtKg(s.kg) : ''}" placeholder="kg">
+      <input inputmode="numeric" data-f="reps" class="${!s.done && s.sg ? 'sug' : ''}${rec && rec.reps ? ' gold' : ''}" value="${s.reps ?? ''}" placeholder="reps">
       ${routine ? '' : `<button class="chk" data-a="check">✓</button>`}</div></div>`;
   }).join('');
   return `<div class="excard" data-ei="${i}">
@@ -627,7 +667,6 @@ function viewHistory() {
 }
 function viewWorkout(t) {
   const w = S.workouts.find(x => x.id === t.id); if (!w) return '<p class="empty">Workout deleted</p>';
-  const prs = S.pr.get(w.id) || [];
   return `<div class="vhead"><button class="icon-btn" data-a="back">‹</button><h1 class="ellip">${esc(w.name)}</h1><button class="icon-btn" data-a="workoutMenu" data-id="${w.id}">⋯</button></div>
    <div class="small mut">${fmtDate(w.start, { year: 'numeric' })} at ${new Date(w.start).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · ${fmtDur(((w.end || w.start) - w.start) / 1000)} · ${fmtNum(workoutVol(w))} kg</div>
    <div class="row" style="margin:10px 0"><button class="btn pri grow" data-a="repeatWorkout" data-id="${w.id}">Repeat workout</button><button class="btn" data-a="editWorkout" data-id="${w.id}">Edit</button></div>
@@ -636,8 +675,8 @@ function viewWorkout(t) {
      return `<div class="card"><div class="row" data-a="openEx" data-id="${x.id}">${thumbHTML(x, 'thumb')}<h3 class="grow" style="color:var(--acc)">${esc(x.name)}</h3></div>
      <div style="margin-top:6px">${e.sets.filter(s => s.done).map(s => {
        const lbl = s.t && s.t !== 'n' ? s.t.toUpperCase() : ++n;
-       const isPr = prs.some(p => p.eid === e.eid && ((p.type === 'kg' && p.val === s.kg) || (p.type === 'rm' && Math.abs(p.val - e1rm(s.kg, s.reps)) < 0.01)));
-       return `<div class="row hset"><span class="mut" style="width:22px">${lbl}</span><span class="grow">${setStr(s)}</span>${isPr ? '<span class="pr">🎆 PR</span>' : ''}</div>`;
+       const rec = S.setPr.get(s);
+       return `<div class="row hset"><span class="mut" style="width:22px">${lbl}</span><span class="grow">${setStr(s)}</span>${rec ? `<span class="pr">🎆 ${PRSET(rec)}</span>` : ''}</div>`;
      }).join('')}</div></div>`;
    }).join('')}`;
 }
@@ -1295,6 +1334,7 @@ document.addEventListener('input', e => {
     const s = ed.obj.ex[row.dataset.ei].sets[row.dataset.si];
     s[f] = f === 'reps' ? (num(el.value) == null ? null : Math.round(num(el.value))) : num(el.value);
     if (s.sg) { delete s.sg; row.querySelectorAll('input.sug').forEach(i => i.classList.remove('sug')); }
+    if (ed.mode === 'active') updateGold();
   } else if (f === 'name') ed.obj.name = el.value;
   else if (f === 'start' && el.value) { const dur = (ed.obj.end || ed.obj.start) - ed.obj.start; ed.obj.start = new Date(el.value).getTime(); ed.obj.end = ed.obj.start + dur; sortWorkouts(); }
   else if (f === 'durMin') { const m = num(el.value); if (m != null) ed.obj.end = ed.obj.start + m * 60000; }

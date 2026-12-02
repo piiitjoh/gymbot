@@ -97,7 +97,7 @@ body.reordering .excard .exhead{padding-bottom:0}
 /* rest bar */
 #restbar{position:fixed;left:8px;right:8px;bottom:calc(var(--navh) + var(--safeb) + 8px);background:#1d2633;border:1px solid #2f3f57;border-radius:14px;padding:10px 10px 10px 14px;z-index:15;box-shadow:0 8px 24px rgba(0,0,0,.5);overflow:hidden}
 #restbar .prog{position:absolute;left:0;top:0;bottom:0;background:rgba(79,140,255,.18);transition:width .25s linear;pointer-events:none}
-#restbar .t{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums;min-width:74px}
+#restbar .t{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums;min-width:74px;color:#ff9f1c;text-shadow:0 0 6px rgba(255,159,28,.85),0 0 16px rgba(255,120,0,.55)}
 #restbar.over{background:#2a1f12;border-color:#5a4319}
 #restbar .btn{padding:9px 10px;position:relative}
 
@@ -170,3 +170,4 @@ label.set input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 
 /* suggested next weight/reps: green until you change it or tick the set */
 .sets input.sug{color:var(--ok)}
+.setrow input.gold{color:#ffd24a;font-weight:700;text-shadow:0 0 6px rgba(255,200,60,.55)}
