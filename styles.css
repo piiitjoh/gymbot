@@ -179,3 +179,5 @@ label.set input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 .setrow input.gold{color:#ffd24a;font-weight:700;text-shadow:0 0 6px rgba(255,200,60,.55)}
 
 .chart polyline{filter:drop-shadow(0 0 3px rgba(31,99,230,.9))}
+.backupcard{border-color:#5a4319;background:#211b10}
+.backupcard h3{color:#ffb24a}

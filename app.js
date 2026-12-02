@@ -297,6 +297,7 @@ function viewTrain() {
   const lastDone = name => { const w = S.workouts.find(x => x.name === name); return w ? fmtDate(w.start) : null; };
   return `<h1 class="brand"><img src="icons/icon-192.png" alt="">Gymbot</h1>
   <button class="btn pri block" data-a="startEmpty">＋ Start empty workout</button>
+  ${backupCardHTML()}
   <div class="row between"><h2>Routines</h2><button class="btn sm" data-a="newRoutine">＋ New routine</button></div>
   ${rs.length ? rs.map(r => `
     <div class="card tap rcard" data-a="startRoutine" data-id="${r.id}">
@@ -478,7 +479,7 @@ function rerenderCard(i) {
 }
 
 // ---------- rest timer ----------
-const APP_VERSION = 'v38';   // keep in step with VERSION in sw.js
+const APP_VERSION = 'v39';   // keep in step with VERSION in sw.js
 let audioCtx = null;
 let sfxOut = null;     // where sound effects go: the speakers, or the bus of a queued rest alarm
 let alarmBus = null;   // the queued rest alarm, so it can be cancelled or moved
@@ -862,6 +863,7 @@ function viewMore() {
     <button class="btn block" data-a="importHevy">📥 Import from Hevy (CSV)</button>
     <button class="btn block" data-a="exportHevy">📤 Export for Hevy (CSV)</button>
     <button class="btn block" data-a="exportBackup">💾 Export backup (JSON)</button>
+    <div class="tiny mut" style="margin:-2px 0 8px">${lastBackupText()}</div>
     <button class="btn block" data-a="importBackup">♻️ Restore backup</button>
     <div class="tiny mut">Hevy only imports Strong's CSV format, so “Export for Hevy” writes a Strong-format file: in Hevy, use Settings → Export &amp; Import Data → Import Strong CSV. Data is stored only on this device. Back up regularly – deleting the app or browser data erases your history.</div>
     <div id="importMsg" class="small" style="margin-top:8px"></div>
@@ -1064,9 +1066,33 @@ async function exportBackup() {
   const name = `gymbot-${new Date().toISOString().slice(0, 10)}.json`;
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   const file = new File([blob], name, { type: 'application/json' });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); markBackup(); return; } catch (e) { if (e.name === 'AbortError') return; } }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  markBackup();
+}
+// Remember when the last backup was made, so the start screen can remind you.
+function markBackup() {
+  S.settings.lastBackup = Date.now(); S.settings.backupCount = S.workouts.length; delete S.settings.backupSnooze;
+  saveSettings(); render();
+}
+// A backup is due when there is data and either none was ever made, it is 7+ days old,
+// or 5+ workouts were logged since. "Later" hides the reminder for a day.
+function backupDue() {
+  const st = S.settings;
+  if (!S.workouts.length && !S.routines.length) return null;
+  if (st.backupSnooze && Date.now() < st.backupSnooze) return null;
+  const days = st.lastBackup ? Math.floor((Date.now() - st.lastBackup) / 864e5) : null;
+  const newW = Math.max(0, S.workouts.length - (st.backupCount || 0));
+  return days === null || days >= 7 || newW >= 5 ? { days, newW } : null;
+}
+const lastBackupText = () => S.settings.lastBackup ? `Last backup: ${fmtDateY(S.settings.lastBackup)}` : 'No backup made on this device yet';
+function backupCardHTML() {
+  const due = backupDue(); if (!due) return '';
+  const when = due.days === null ? 'No backup yet' : `Last backup ${due.days === 0 ? 'today' : due.days === 1 ? 'yesterday' : due.days + ' days ago'}`;
+  const added = due.newW ? ` · ${due.newW} new workout${due.newW === 1 ? '' : 's'}` : '';
+  return `<div class="card backupcard"><div class="row"><div class="grow"><h3>Back up your workouts</h3><div class="tiny mut">${when}${added}. Your log only lives on this phone.</div></div></div>
+    <div class="row" style="margin-top:8px"><button class="btn sm pri grow" data-a="exportBackup">💾 Back up now</button><button class="btn sm" data-a="backupLater">Later</button></div></div>`;
 }
 async function importBackup(text) {
   const d = JSON.parse(text);
@@ -1285,6 +1311,7 @@ const A = {
   async exportHevy() { const msg = $('#importMsg'); try { msg.innerHTML = await exportHevy(); } catch (err) { msg.textContent = '❌ ' + err.message; } },
   importBackup() { $('#fileBackup').click(); },
   exportBackup() { exportBackup(); },
+  backupLater() { S.settings.backupSnooze = Date.now() + 864e5; saveSettings(); render(); },
   mapDays(el) { S.mapDays = +el.dataset.d; render(); },
   testAlarm() { startRest(5, null); toast('Rest alarm in 5 seconds – stay on this screen'); },
   testSfx() { if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } playSfx(S.settings.sfx); },
