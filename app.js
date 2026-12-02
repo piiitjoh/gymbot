@@ -298,7 +298,7 @@ function viewTrain() {
   return `<h1 class="brand"><img src="icons/icon-192.png" alt="">Gymbot</h1>
   <button class="btn pri block" data-a="startEmpty">＋ Start empty workout</button>
   ${backupCardHTML()}
-  <div class="row between"><h2>Routines</h2><button class="btn sm" data-a="newRoutine">＋ New routine</button></div>
+  <div class="row between"><h2>Routines</h2><div class="row" style="gap:6px"><button class="btn sm" data-a="pasteRoutines">📋 Paste</button><button class="btn sm" data-a="newRoutine">＋ New routine</button></div></div>
   ${rs.length ? rs.map(r => `
     <div class="card tap rcard" data-a="startRoutine" data-id="${r.id}">
       <div class="row">${rs.length > 1 ? '<button class="draghandle rhandle" data-a="noop" aria-label="Drag to reorder">⠿</button>' : ''}<h3 class="grow">${esc(r.name)}</h3><button class="icon-btn" data-a="routineMenu" data-id="${r.id}">⋯</button></div>
@@ -479,7 +479,7 @@ function rerenderCard(i) {
 }
 
 // ---------- rest timer ----------
-const APP_VERSION = 'v39';   // keep in step with VERSION in sw.js
+const APP_VERSION = 'v40';   // keep in step with VERSION in sw.js
 let audioCtx = null;
 let sfxOut = null;     // where sound effects go: the speakers, or the bus of a queued rest alarm
 let alarmBus = null;   // the queued rest alarm, so it can be cancelled or moved
@@ -1053,6 +1053,108 @@ async function exportHevy() {
   return `✅ Exported ${ws.length} workouts, ${sets} sets. In Hevy: Settings → Export &amp; Import Data → Import Data → Import Strong CSV.`;
 }
 
+
+// ---------- paste routines ----------
+// Reads a plan like:
+//   Routine: Monday
+//   1. Chest press-maskin – 3 × 8–12
+// Each "Routine:" line starts a routine; each numbered line is an exercise with its number of sets.
+// Rep ranges are ignored: weights and reps come from your history when the routine is started.
+const PASTE_SYN = { kb: 'kettlebell', kbs: 'kettlebell', db: 'dumbbell', dbs: 'dumbbell', bb: 'barbell', maskin: 'machine', maskinen: 'machine', apparat: 'machine', kabel: 'cable', bicep: 'biceps', tricep: 'triceps', lever: 'machine', rdl: 'romanian deadlift', ohp: 'overhead press' };
+const PASTE_STOP = new Set(['with', 'and', 'the', 'on', 'per', 'heels', 'heel', 'elevated', 'superset', 'a', 'of', 'each']);
+const PASTE_EQ = new Set(['kettlebell', 'dumbbell', 'barbell', 'machine', 'cable', 'band', 'smith']);
+const PASTE_SOLO = { biceps: 'biceps curl', triceps: 'triceps extension', chest: 'chest press', calves: 'calf raise', abs: 'crunch' };
+function pasteToks(str, stop = true) {
+  const out = [];
+  const s = str.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/\b(per|each) (leg|side|arm)\b/g, ' ').replace(/chest[- ]supported/g, 'incline').replace(/reverse lunge/g, 'rear lunge')
+    .replace(/push[- ]?ups?/g, 'push up').replace(/pull[- ]?ups?/g, 'pull up').replace(/chin[- ]?ups?/g, 'chin up').replace(/sit[- ]?ups?/g, 'sit up');
+  for (const raw of s.split(/[^a-z0-9]+/)) {
+    if (!raw) continue;
+    for (let t of (PASTE_SYN[raw] || raw).split(' ')) {
+      if (t.length > 3 && t.endsWith('s') && !t.endsWith('ss') && !['biceps', 'triceps'].includes(t)) t = t.slice(0, -1);
+      if (stop && PASTE_STOP.has(t)) continue;
+      out.push(t);
+    }
+  }
+  return out;
+}
+let pasteIdx = null;   // exercise tokens, built once per paste
+function pasteCandidates(q, used, first = true) {
+  let Q = pasteToks(q);
+  if (Q.length === 1 && PASTE_SOLO[Q[0]]) Q = pasteToks(PASTE_SOLO[Q[0]]);
+  if (!Q.length) return [];
+  const out = [];
+  for (const e of pasteIdx) {
+    let hit = 0, core = 0; for (const t of Q) if (e.t.has(t) && !PASTE_EQ.has(t)) core++; for (const t of Q) if (e.t.has(t)) hit++;
+    const cov = hit / Q.length; if (cov < 0.5) continue;
+    let sc = cov * 2 + core / Math.max(1, e.core);                           // equipment words don't count against a name
+    for (const t of Q) if (PASTE_EQ.has(t) && !e.t.has(t)) sc -= 0.6;      // asked for kettlebell, got something else
+    sc += e.t.has('dumbbell') ? 0.05 : e.t.has('cable') ? 0.03 : e.t.has('barbell') ? 0.02 : 0;   // tie-break: common gym kit
+    sc += Math.min(0.9, (used.get(e.x.id) || 0) * 0.15);                     // exercises you already log
+    if (first) sc += 0.25;                                                   // in "A / B", A is the main choice
+    out.push([sc, e.x.id]);
+  }
+  return out.sort((a, b) => b[0] - a[0]);
+}
+// "Lat pulldown / pull-ups" and "One-arm row (DB/KB)" are alternatives: the best match of any wins.
+// "Biceps + triceps superset" is two exercises.
+function pasteAlternatives(name) {
+  const m = name.match(/^(.*)\(([^)]*\/[^)]*)\)(.*)$/);   // equipment choices in brackets are equal
+  if (m) return { alts: m[2].split('/').map(v => `${m[1]} ${v} ${m[3]}`.trim()), equal: true };
+  return { alts: name.split(/\s+\/\s+|\s*\/\s*(?=[a-zæøå])/i).map(v => v.trim()).filter(Boolean), equal: false };
+}
+function parsePastedRoutines(text) {
+  pasteIdx = allExercises().map(x => { const t = new Set(pasteToks(x.name, false)); return { x, t, core: [...t].filter(w => !PASTE_EQ.has(w)).length }; });
+  const used = new Map();
+  for (const w of S.workouts) for (const e of w.ex) used.set(e.eid, (used.get(e.eid) || 0) + 1);
+  for (const r of S.routines) for (const e of r.ex) used.set(e.eid, (used.get(e.eid) || 0) + 1);
+  const plan = []; let cur = null;
+  for (let line of text.split(/\r?\n/)) {
+    line = line.trim(); if (!line) continue;
+    const head = line.match(/^(?:routine|rutine|økt|workout)\s*:\s*(.*)$/i);
+    if (head) { cur = { name: head[1].trim() || `Routine ${plan.length + 1}`, items: [] }; plan.push(cur); continue; }
+    const m = line.match(/^(?:\d+[.)]|[-*•])?\s*(.+?)(?:\s+[–—-]\s+|\s*[:]\s*|\s+)(\d+)\s*[x×*]\s*\S.*$/i) || line.match(/^(?:\d+[.)]|[-*•])\s*(.+)$/);
+    if (!m) continue;
+    if (!cur) { cur = { name: 'Pasted routine', items: [] }; plan.push(cur); }
+    const sets = m[2] ? Math.min(10, Math.max(1, +m[2])) : 3;
+    for (const part of m[1].split(/\s+\+\s+/)) {
+      const raw = part.replace(/\bsuperset\b/i, '').trim(); if (!raw) continue;
+      const scored = new Map();
+      const { alts, equal } = pasteAlternatives(raw);
+      alts.forEach((alt, k) => { for (const [sc, id] of pasteCandidates(alt, used, equal || k === 0)) if (!scored.has(id) || scored.get(id) < sc) scored.set(id, sc); });
+      const cands = [...scored].sort((a, b) => b[1] - a[1]).slice(0, 6).map(a => a[0]);
+      cur.items.push({ raw, sets, cands, pick: cands[0] || 'new' });
+    }
+  }
+  pasteIdx = null;
+  return plan.filter(r => r.items.length);
+}
+function lastRestFor(eid) { const l = lastSets(eid); return l && l.rest != null ? l.rest : S.settings.rest; }
+function createPastedRoutines(plan) {
+  // keep the pasted order: fix the current list's order first, then add the new routines after it
+  sortedRoutines().forEach((r, k) => { if (r.order !== k) { r.order = k; DB.put('routines', r); } });
+  let next = S.routines.length;
+  const made = [];
+  for (const p of plan) {
+    const ex = [];
+    for (const it of p.items) {
+      let eid = it.pick;
+      if (eid === 'new') {
+        const name = it.raw.replace(/\s+/g, ' ').trim();
+        let x = allExercises().find(e => e.name.toLowerCase() === name.toLowerCase());
+        if (!x) { let id = slugName(name); while (S.ex.has(id)) id += '_'; x = { id, name, eq: 'other', pm: [], sm: [], ins: [], custom: true }; S.custom.push(x); DB.put('customEx', x); indexEx(); }
+        eid = x.id;
+      }
+      ex.push({ eid, rest: lastRestFor(eid), sets: Array.from({ length: it.sets }, () => ({ kg: null, reps: null, t: 'n' })) });
+    }
+    const r = { id: uid(), name: p.name, ex };
+    r.order = next++;
+    S.routines.push(r); DB.put('routines', r); made.push(r);
+  }
+  return made;
+}
+
 // ---------- backup ----------
 async function shareFile(name, text, type) {
   const blob = new Blob([text], { type });
@@ -1141,6 +1243,22 @@ function renderSheet() {
       <div class="small mut" style="margin-bottom:8px">Weight goes up when every working set reaches the top of the range, and down when reps fall below it.</div>
       <div class="grid3">${RANGES.map(r => `<button class="btn ${cur && cur.join() === r.join() ? 'on' : ''}" data-a="setRange" data-r="${r.join('-')}">${r.join('–')}</button>`).join('')}</div>
       <button class="btn block ${cur ? '' : 'on'}" data-a="setRange" data-r="">${S.settings.autoRange !== false ? `Use recommended (${recRange(sh.eid).join('–')})` : `Use default (${(S.settings.range || [8, 12]).join('–')})`}</button>`;
+  } else if (sh.type === 'paste') {
+    full = true;
+    if (!sh.plan) {
+      body = `<div class="row between"><h2 style="margin:0">Paste routines</h2><button class="btn sm" data-a="closeSheet">Close</button></div>
+        <div class="small mut" style="margin:8px 0">Start each routine with “Routine: name”, then one exercise per line, like “1. Leg curl – 3 × 10–15”. The number of sets is used; reps and weights come from your history.</div>
+        <textarea id="pasteText" rows="14" placeholder="Routine: Monday&#10;1. Chest press – 3 × 8–12&#10;2. Leg curl – 3 × 10–15">${esc(sh.text || '')}</textarea>
+        <div id="pasteMsg" class="small" style="color:var(--bad);margin-top:6px"></div>
+        <button class="btn pri block" data-a="pasteRead">Read routines</button>`;
+    } else {
+      const opt = (it, i, j) => `<select data-pp="${i}-${j}">${it.cands.map(id => `<option value="${id}" ${it.pick === id ? 'selected' : ''}>${esc(exById(id).name)}</option>`).join('')}<option value="new" ${it.pick === 'new' ? 'selected' : ''}>＋ New exercise “${esc(it.raw)}”</option></select>`;
+      body = `<div class="row between"><h2 style="margin:0">Check the exercises</h2><button class="btn sm" data-a="pasteBack">‹ Edit text</button></div>
+        <div class="small mut" style="margin:8px 0">Each line was matched to an exercise. Change any that are wrong.</div>
+        ${sh.plan.map((p, i) => `<div class="card"><input class="wname" data-pn="${i}" value="${esc(p.name)}">
+          ${p.items.map((it, j) => `<div class="pasteitem"><div class="tiny mut">${esc(it.raw)} · ${it.sets} set${it.sets === 1 ? '' : 's'}</div>${opt(it, i, j)}</div>`).join('')}</div>`).join('')}
+        <button class="btn pri block" data-a="pasteCreate">Create ${sh.plan.length} routine${sh.plan.length === 1 ? '' : 's'}</button>`;
+    }
   } else if (sh.type === 'routineUpdate') {
     const w = S.workouts.find(x => x.id === sh.wid), r = w && S.routines.find(x => x.id === w.routineId);
     const ch = r ? routineChanges(r, w) : [];
@@ -1171,6 +1289,20 @@ function toast(msg, undo) {
 const A = {
   startEmpty() { startWorkout({ id: uid(), name: timeOfDayName(), start: Date.now(), ex: [] }); },
   startRoutine(el) { startRoutine(S.routines.find(r => r.id === el.dataset.id)); },
+  pasteRoutines() { openSheet({ type: 'paste' }); },
+  pasteRead() {
+    const text = ($('#pasteText') || {}).value || '';
+    const plan = parsePastedRoutines(text);
+    if (!plan.length) { $('#pasteMsg').textContent = 'No exercises found. Put one exercise per line, like “1. Leg curl – 3 × 10–15”.'; return; }
+    S.sheet.text = text; S.sheet.plan = plan; renderSheet();
+  },
+  pasteBack() { delete S.sheet.plan; renderSheet(); },
+  pasteCreate() {
+    const made = createPastedRoutines(S.sheet.plan);
+    closeSheet(() => { render(); toast(`Created ${made.length} routine${made.length === 1 ? '' : 's'}`, () => {
+      S.routines = S.routines.filter(r => !made.includes(r)); made.forEach(r => DB.del('routines', r.id)); render();
+    }); });
+  },
   noop() {},
   newRoutine() {
     const r = { id: uid(), name: 'New routine', ex: [] };
@@ -1498,6 +1630,7 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   const el = e.target;
   if (el.id === 'exq') { S.q = el.value; S.exLimit = 0; renderExList(); return; }
+  if (el.dataset.pn != null && S.sheet && S.sheet.plan) { S.sheet.plan[+el.dataset.pn].name = el.value.trim() || S.sheet.plan[+el.dataset.pn].name; return; }
   const f = el.dataset.f; if (!f) return;
   const ed = curEditor(); if (!ed) return;
   const row = el.closest('.setrow');
@@ -1513,6 +1646,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', async e => {
   const el = e.target;
+  if (el.dataset.pp && S.sheet && S.sheet.plan) { const [i, j] = el.dataset.pp.split('-').map(Number); S.sheet.plan[i].items[j].pick = el.value; return; }
   if (el.dataset.a === 'toggle') { S.settings[el.dataset.k] = el.checked; saveSettings(); if (el.dataset.k === 'wake') requestWake(); if (el.dataset.k === 'autoRange') render(); return; }
   if (el.dataset.a === 'sfx') { S.settings.sfx = el.value; saveSettings(); playSfx(el.value); clip.ok = false; buildClip(el.value).then(unlockClip); return; }
   if (el.dataset.a === 'customMuscle') { const x = S.custom.find(c => c.id === el.dataset.id); x.pm = el.value ? [el.value] : []; DB.put('customEx', x); return; }

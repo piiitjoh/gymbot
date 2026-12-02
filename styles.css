@@ -181,3 +181,6 @@ label.set input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 .chart polyline{filter:drop-shadow(0 0 3px rgba(31,99,230,.9))}
 .backupcard{border-color:#5a4319;background:#211b10}
 .backupcard h3{color:#ffb24a}
+.pasteitem{padding:6px 0;border-top:1px solid var(--line)}
+.pasteitem select{margin-top:4px}
+#pasteText{font-size:14px;line-height:1.4;resize:vertical}
