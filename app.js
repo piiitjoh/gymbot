@@ -117,6 +117,10 @@ const saveRoutine = debounce(r => DB.put('routines', r), 300);
 const saveSettings = () => DB.put('kv', S.settings, 'settings');
 
 // ---------- stats ----------
+// Records of an exercise can be started over (new machine, new technique) without deleting history:
+// settings.recFrom[eid] is the time from which records, rep records and suggestions count.
+const recFrom = eid => (S.settings.recFrom || {})[eid] || 0;
+const countsFor = (w, eid) => w.start >= recFrom(eid);
 function workingSets(w, eid) {
   const out = [];
   for (const e of w.ex) if (e.eid === eid) for (const s of e.sets) if (s.done && s.t !== 'w') out.push(s);
@@ -185,9 +189,12 @@ function setLabel(w, eid, set) {
 }
 function computePRs() {
   S.pr = new Map(); S.setPr = new WeakMap(); S.hist = new Map();
-  const best = new Map();
+  const best = new Map(), reset = new Set();
+  let bestTotal = null;
   const asc = [...S.workouts].sort((a, b) => a.start - b.start);
   for (const w of asc) {
+    // the first workout after a reset starts the exercise's records from scratch
+    for (const e of w.ex) if (recFrom(e.eid) && countsFor(w, e.eid) && !reset.has(e.eid)) { reset.add(e.eid); S.hist.delete(e.eid); best.delete(e.eid); }
     const earlier = new Map();
     for (const e of w.ex) for (const x of e.sets) {
       if (!x.done || x.t === 'w') continue;
@@ -218,17 +225,24 @@ function computePRs() {
         b.kg = Math.max(b.kg, kg); b.rm = Math.max(b.rm, rm); b.reps = Math.max(b.reps, reps); b.vol = Math.max(b.vol, vol);
       } else best.set(e.eid, { kg, rm, reps, vol });
     }
+    // total volume of the whole workout (all exercises, done working sets)
+    const total = workoutVol(w);
+    if (total > 0) {
+      if (bestTotal !== null && total > bestTotal) evs.push({ eid: null, type: 'tvol', val: total, set: (n => `${n} exercise${n === 1 ? '' : 's'}`)(w.ex.filter(e => e.sets.some(s => s.done && s.t !== 'w')).length) });
+      bestTotal = Math.max(bestTotal || 0, total);
+    }
     if (evs.length) S.pr.set(w.id, evs);
   }
 }
-const PRLABEL = { kg: 'Heaviest weight', rm: 'Estimated 1RM', reps: 'Most reps', vol: 'Workout volume' };
-const prVal = p => p.type === 'reps' ? `${p.val} reps` : p.type === 'vol' ? `${fmtNum(p.val)} kg` : `${fmtKg(Math.round(p.val * 10) / 10)} kg`;
+const PRLABEL = { kg: 'Heaviest weight', rm: 'Estimated 1RM', reps: 'Most reps', vol: 'Workout volume', tvol: 'Total workout volume' };
+const prName = p => p.eid ? exById(p.eid).name : 'Whole workout';
+const prVal = p => p.type === 'reps' ? `${p.val} reps` : p.type === 'vol' || p.type === 'tvol' ? `${fmtNum(p.val)} kg` : `${fmtKg(Math.round(p.val * 10) / 10)} kg`;
 // which set gave the record: "Set 3 · 100 kg × 5"
-const prWhere = p => !p.set ? '' : p.type === 'vol' ? p.set : p.kg ? `${p.set} · ${fmtKg(p.kg)} kg × ${p.reps}` : `${p.set} · ${p.reps} reps`;
+const prWhere = p => !p.set ? '' : p.type === 'vol' || p.type === 'tvol' ? p.set : p.kg ? `${p.set} · ${fmtKg(p.kg)} kg × ${p.reps}` : `${p.set} · ${p.reps} reps`;
 
 function exStats(eid) {
   const sessions = [];
-  const st = { kg: 0, rm: 0, rmSet: null, reps: 0, vol: 0, totalReps: 0, rr: {}, n: 0 };
+  const st = { kg: 0, rm: 0, rmSet: null, reps: 0, vol: 0, totalReps: 0, rr: {}, n: 0, rn: 0 };
   for (const w of S.workouts) {
     const sets = workingSets(w, eid); if (!sets.length) continue;
     let vol = 0, rm = 0, kg = 0, reps = 0, tr = 0;
@@ -236,19 +250,24 @@ function exStats(eid) {
       vol += (s.kg || 0) * (s.reps || 0); tr += s.reps || 0;
       const r = e1rm(s.kg, s.reps);
       if (r > rm) rm = r; if ((s.kg || 0) > kg) kg = s.kg; if ((s.reps || 0) > reps) reps = s.reps;
+    }
+    sessions.push({ w, sets: w.ex.filter(e => e.eid === eid).flatMap(e => e.sets.filter(s => s.done)), vol, rm, kg, reps, tr });
+    st.n++;
+    if (!countsFor(w, eid)) continue;
+    st.rn++;
+    for (const s of sets) {
+      const r = e1rm(s.kg, s.reps);
       if (r > st.rm) { st.rm = r; st.rmSet = { ...s, date: w.start }; }
       if (s.reps >= 1 && s.reps <= 12 && s.kg > 0) { const c = st.rr[s.reps]; if (!c || s.kg > c.kg) st.rr[s.reps] = { kg: s.kg, date: w.start }; }
     }
     st.kg = Math.max(st.kg, kg); st.reps = Math.max(st.reps, reps); st.vol = Math.max(st.vol, vol); st.totalReps = Math.max(st.totalReps, tr);
-    sessions.push({ w, sets: w.ex.filter(e => e.eid === eid).flatMap(e => e.sets.filter(s => s.done)), vol, rm, kg, reps, tr });
-    st.n++;
   }
-  st.sessions = sessions; st.bw = st.kg === 0;
+  st.sessions = sessions; st.bw = sessions.every(x => !x.kg);
   return st;
 }
-function lastSets(eid, excludeId) {
+function lastSets(eid, excludeId, sinceReset) {
   for (const w of S.workouts) {
-    if (w.id === excludeId) continue;
+    if (w.id === excludeId || (sinceReset && !countsFor(w, eid))) continue;
     const e = w.ex.find(x => x.eid === eid);
     if (e) { const sets = e.sets.filter(s => s.done); if (sets.length) return { sets, rest: e.rest }; }
   }
@@ -315,6 +334,9 @@ function timeOfDayName(d = new Date()) {
 // of the range, suggest more weight and the bottom of the range; otherwise the same weight and one
 // more rep. If progress has stalled (see deloadFor), suggest a lighter weight to get the reps back.
 // Bodyweight exercises: one more rep.
+// Only the first SUGGEST_SETS working sets of a session count; later sets are bonus sets, so a low
+// 4th set does not hold the suggestion back. Sessions before a record reset are ignored.
+const SUGGEST_SETS = 3;
 const RANGES = [[3, 5], [5, 8], [6, 10], [8, 12], [10, 15], [12, 20]];
 // Recommended rep range by exercise type, following common strength-training guidance:
 // heavy barbell compound lifts work best with fewer reps, isolation and small muscles with more.
@@ -333,7 +355,8 @@ const repRange = eid => (S.settings.ranges || {})[eid] || (S.settings.autoRange 
 function recentSessions(eid, n) {
   const out = [];
   for (const w of S.workouts) {
-    const sets = workingSets(w, eid).filter(s => (s.reps || 0) > 0);
+    if (!countsFor(w, eid)) continue;
+    const sets = workingSets(w, eid).filter(s => (s.reps || 0) > 0).slice(0, SUGGEST_SETS);
     if (sets.length) { out.push(sets); if (out.length >= n) break; }
   }
   return out;
@@ -369,8 +392,8 @@ function weightStep(eid) {
 }
 function suggestSets(eid, sets) {
   if (!S.settings.progress) return sets;
-  const last = lastSets(eid); if (!last) return sets;
-  const work = last.sets.filter(s => s.t !== 'w' && (s.reps || 0) > 0); if (!work.length) return sets;
+  const last = lastSets(eid, null, true); if (!last) return sets;
+  const work = last.sets.filter(s => s.t !== 'w' && (s.reps || 0) > 0).slice(0, SUGGEST_SETS); if (!work.length) return sets;
   const [lo, hi] = repRange(eid), step = weightStep(eid);
   const top = Math.max(...work.map(s => s.kg || 0));
   const bw = top === 0;
@@ -388,13 +411,14 @@ function suggestSets(eid, sets) {
 }
 const withSuggestions = e => ({ ...e, sets: suggestSets(e.eid, e.sets) });
 function exFromPrev(eid, fallbackSets, rest) {
-  const last = lastSets(eid);
+  const any = lastSets(eid), last = lastSets(eid, null, true), wasReset = any && !last;
   let sets;
   if (fallbackSets && fallbackSets.length) {
-    sets = fallbackSets.map((s, i) => { const p = last && last.sets[i]; return { kg: p ? p.kg : s.kg, reps: p ? p.reps : s.reps, t: s.t || 'n', done: false }; });
+    sets = fallbackSets.map((s, i) => { const p = last && last.sets[i]; return { kg: p ? p.kg : wasReset ? null : s.kg, reps: p ? p.reps : wasReset ? null : s.reps, t: s.t || 'n', done: false }; });
   } else if (last) sets = last.sets.map(s => ({ kg: s.kg, reps: s.reps, t: s.t || 'n', done: false }));
+  else if (any) sets = any.sets.map(s => ({ kg: null, reps: null, t: s.t || 'n', done: false }));
   else sets = [0, 1, 2].map(() => ({ kg: null, reps: null, t: 'n', done: false }));
-  return { eid, rest: rest ?? (last && last.rest) ?? S.settings.rest, sets };
+  return { eid, rest: rest ?? (any && any.rest) ?? S.settings.rest, sets };
 }
 function startWorkout(w) {
   S.active = w; saveActive(); S.tab = 'train'; S.stack = []; render(); requestWake(); window.scrollTo(0, 0);
@@ -479,10 +503,11 @@ function rerenderCard(i) {
 }
 
 // ---------- rest timer ----------
-const APP_VERSION = 'v40';   // keep in step with VERSION in sw.js
+const APP_VERSION = 'v42';   // keep in step with VERSION in sw.js
 let audioCtx = null;
 let sfxOut = null;     // where sound effects go: the speakers, or the bus of a queued rest alarm
 let alarmBus = null;   // the queued rest alarm, so it can be cancelled or moved
+let alarmQueued = false; // the alarm sound itself is queued in the audio clock
 // Browsers only allow sound after a user gesture, and on a touch screen pointerdown does not count:
 // the end of the tap does. Unlock (and re-unlock after the phone suspended audio) on every tap.
 function unlockAudio() {
@@ -567,7 +592,8 @@ function tone(type, f0, f1, t, dur, vol, dest) {
   o.connect(g); g.connect(dest || sfxOut || audioCtx.destination); o.start(t); o.stop(t + dur + 0.02);
 }
 const SFX = {
-  bell: { name: 'Boxing bell', play: t => [0, 0.3].forEach(dt => bellStrike(t + dt, 0.38)) },
+  // two quick hammer strikes, "ding-ding", the way a ring bell is rung between rounds
+  bell: { name: 'Boxing bell', play: t => [0, 0.13].forEach((dt, i) => bellStrike(t + dt, i ? 0.34 : 0.38)) },
   arcade: { name: 'Arcade level-up', play: t => {           // 8-bit square-wave arpeggio
     [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone('square', f, f, t + i * 0.085, 0.08, 0.12));
     tone('square', 1046.5, 1046.5, t + 0.36, 0.28, 0.12); tone('square', 1318.5, 1318.5, t + 0.36, 0.28, 0.06);
@@ -593,10 +619,12 @@ function playSfx(key) {
   const go = () => (SFX[key] || SFX.bell).play(audioCtx.currentTime + 0.02);
   if (audioCtx.state === 'running') go(); else audioCtx.resume().then(go, () => {});
 }
-// Queue the alarm in the audio clock when the rest starts. That happens inside the tap that ticks
-// the set, when the phone allows sound; asking for sound later, when the rest ends, is what Android
-// blocks. A silent loop keeps the audio running until the alarm has played.
-function cancelAlarm() { if (alarmBus) { try { alarmBus.disconnect(); } catch (e) {} alarmBus = null; } }
+// Queue the alarm sound in the audio clock when the rest starts. That happens inside the tap that
+// ticks the set, when the phone allows sound; asking for sound later, when the rest ends, is what
+// Android blocks, and a page whose screen is off cannot start sound at all. A silent loop keeps the
+// audio running until the alarm has played. Starting a sound at the end is only a fallback for when
+// the queued one could not be set up.
+function cancelAlarm() { if (alarmBus) { try { alarmBus.disconnect(); } catch (e) {} alarmBus = null; } alarmQueued = false; }
 function scheduleAlarm(endMs) {
   cancelAlarm();
   if (!S.settings.sound) return;
@@ -606,11 +634,20 @@ function scheduleAlarm(endMs) {
   alarmBus = audioCtx.createGain(); alarmBus.connect(audioCtx.destination);
   const keep = audioCtx.createBufferSource(); keep.buffer = audioCtx.createBuffer(1, 2205, 22050); keep.loop = true;
   keep.connect(alarmBus); keep.start(); keep.stop(t + 3);
+  sfxOut = alarmBus;
+  try { (SFX[S.settings.sfx] || SFX.bell).play(t); alarmQueued = true; } catch (e) { alarmQueued = false; } finally { sfxOut = null; }
 }
 function beep() {
   if (S.settings.vibrate && navigator.vibrate) navigator.vibrate([150, 120, 150]);
   if (!S.settings.sound) return;
+  // the queued sound plays by itself while the audio runs; only start one now if it could not
+  if (alarmQueued && audioCtx && audioCtx.state === 'running') return noteAlarm('queued sound played');
   playAlarm();
+}
+function noteAlarm(what) {
+  const d = new Date();
+  diag.last = `${pad2(d.getHours())}:${pad2(d.getMinutes())} · ${what} · audio ${audioCtx ? audioCtx.state : 'none'} · screen ${document.visibilityState}`;
+  showDiag();
 }
 function startRest(sec, eid) {
   if (!sec) { S.rest = null; renderRest(); return; }
@@ -624,13 +661,24 @@ function adjustRest(d) {
 function renderRest() {
   if (!S.rest) cancelAlarm();
   const bar = $('#restbar');
-  if (!S.rest || !S.active) { bar.hidden = true; return; }
+  if (!S.rest || !S.active) { bar.hidden = true; placeRest(); return; }
   bar.hidden = false;
   bar.innerHTML = `<div class="prog"></div><div class="row" style="position:relative">
     <div class="t" id="restT"></div><div class="grow tiny mut ellip">${S.rest.eid ? esc(exById(S.rest.eid).name) : 'Alarm test'}</div>
     <button class="btn" data-a="rest-15">−15</button><button class="btn" data-a="rest+15">+15</button><button class="btn" data-a="restSkip">Done</button></div>`;
-  tick();
+  placeRest(); tick();
 }
+// The rest bar sits at the top, so the on-screen keyboard never covers it. The headers below it
+// move down by its height, and when the keyboard pans the page the bar follows the visible area.
+function placeRest() {
+  const bar = $('#restbar'), on = !bar.hidden;
+  document.documentElement.classList.toggle('resting', on);
+  if (!on) return;
+  document.documentElement.style.setProperty('--resth', bar.offsetHeight + 'px');
+  const vv = window.visualViewport;
+  bar.style.transform = vv && vv.offsetTop > 0 ? `translateY(${vv.offsetTop}px)` : '';
+}
+if (window.visualViewport) { visualViewport.addEventListener('resize', placeRest); visualViewport.addEventListener('scroll', placeRest); }
 // Workout tab while a workout runs: blinking green dot + elapsed time in place of the label
 function navLive() {
   const b = document.querySelector('#nav button[data-tab="train"]'); if (!b) return;
@@ -652,7 +700,11 @@ function tick() {
       bar.classList.toggle('over', left < 0);
       $('.prog', bar).style.width = Math.max(0, Math.min(100, left / S.rest.total * 100)) + '%';
     }
-    if (left <= 0 && !S.rest.beeped) { S.rest.beeped = true; if (document.visibilityState === 'visible' && left > -5) beep(); }
+    if (left <= 0 && !S.rest.beeped) {
+      S.rest.beeped = true;
+      if (document.visibilityState === 'visible' && left > -5) beep();
+      else if (S.settings.sound) noteAlarm(alarmQueued ? 'screen was off, queued sound only' : 'screen was off, no sound queued');
+    }
     if (left < -120) { S.rest = null; renderRest(); }
   }
 }
@@ -718,7 +770,7 @@ function viewSummary(t) {
   return `<h1 class="brand">Great work!<img src="icons/icon-192.png" alt=""></h1>
   <div class="card"><h3>${esc(w.name)}</h3><div class="small mut">${fmtDate(w.start)} · ${fmtDur((w.end - w.start) / 1000)}</div>
    <div class="stats" style="margin-top:10px"><div class="stat"><div class="v">${sets}</div><div class="l">Sets</div></div><div class="stat"><div class="v">${fmtNum(vol)} kg</div><div class="l">Volume</div></div></div></div>
-  ${prs.length ? `<h2 class="prh">${TROPHY}New records</h2><div class="card">${prs.map(p => `<div class="row between" style="padding:4px 0"><span>${esc(exById(p.eid).name)}<br><span class="tiny mut">${PRLABEL[p.type]}${p.set ? ' · ' + prWhere(p) : ''}</span></span><span class="badge">${prVal(p)}</span></div>`).join('')}</div>` : ''}
+  ${prs.length ? `<h2 class="prh">${TROPHY}New records</h2><div class="card">${prs.map(p => `<div class="row between" style="padding:4px 0"><span>${esc(prName(p))}<br><span class="tiny mut">${PRLABEL[p.type]}${p.set ? ' · ' + prWhere(p) : ''}</span></span><span class="badge">${prVal(p)}</span></div>`).join('')}</div>` : ''}
   ${r && routineDiffers(r, w) && !t.updated ? `<button class="btn block" data-a="askUpdateRoutine" data-id="${w.id}">Update routine “${esc(r.name)}” with this workout</button>` : ''}
   ${!r && !t.saved ? `<button class="btn block" data-a="saveAsRoutine" data-id="${w.id}">Save as routine</button>` : ''}
   <button class="btn pri block" data-a="summaryDone">Done</button>`;
@@ -792,7 +844,7 @@ function viewExercise(t) {
   const map = (x.pm && x.pm.length) ? bodyMapHTML(levelsForExercise(x), `<div class="bmleg tiny mut"><span style="background:${LEVEL_COL[4]}"></span>Primary <span style="background:${LEVEL_COL[2]}"></span>Secondary</div>`) : '';
   // Drawing and muscle map side by side; either one alone if the other is missing
   const vis = imgs && map ? `<div class="exvis">${imgs}<div class="exmap">${map}</div></div>` : imgs + map;
-  const recs = st.n ? (st.bw ? `
+  const recs = st.rn ? (st.bw ? `
      <div class="stat"><div class="v">${st.reps}</div><div class="l">Most reps in a set</div></div>
      <div class="stat"><div class="v">${st.totalReps}</div><div class="l">Most reps in a workout</div></div>` : `
      <div class="stat"><div class="v">${fmtKg(Math.round(st.rm * 10) / 10)} kg</div><div class="l">Estimated 1RM${st.rmSet ? ` (${setStr(st.rmSet)})` : ''}</div></div>
@@ -806,7 +858,8 @@ function viewExercise(t) {
    ${vis}
    <div class="small mut">${x.pm.map(m => MUSCLE[m] || m).join(', ') || 'Unknown muscle group'}${x.sm && x.sm.length ? ` (+ ${x.sm.map(m => MUSCLE[m] || m).join(', ')})` : ''} · ${EQUIP[x.eq] || x.eq}${x.ref && x.ref !== x.name ? `<br>Animation: ${esc(x.ref)}` : ''}</div>
    ${x.custom ? `<div class="row" style="margin-top:8px"><select data-a="customMuscle" data-id="${x.id}">${['', ...Object.keys(MUSCLE)].map(m => `<option value="${m}" ${x.pm[0] === m ? 'selected' : ''}>${m ? MUSCLE[m] : 'Choose muscle group'}</option>`).join('')}</select></div>` : ''}
-   ${st.n ? `<h2>Records</h2><div class="stats">${recs}</div>
+   ${st.rn ? `<h2>Records</h2>${recFrom(x.id) ? `<div class="tiny mut" style="margin:-4px 0 6px">Counting from ${fmtDateY(recFrom(x.id))}</div>` : ''}<div class="stats">${recs}</div>` : st.n ? `<h2>Records</h2><p class="mut small">Records were reset on ${fmtDateY(recFrom(x.id))}. New records start with the next workout.</p>` : ''}
+   ${st.n ? `<div class="row" style="margin-top:8px"><button class="btn sm grow" data-a="resetRecords" data-id="${x.id}">↺ Start records over</button>${recFrom(x.id) ? `<button class="btn sm" data-a="restoreRecords" data-id="${x.id}">Restore old records</button>` : ''}</div>
      <h2>${st.bw ? 'Best reps per workout' : 'Estimated 1RM over time'}</h2>${chartHTML(chartData)}` : '<p class="mut small" style="margin-top:14px">No logged sets yet.</p>'}
    ${rrKeys.length ? `<h2>Rep records</h2><table class="rr"><tr><th>Reps</th><th>Best weight</th><th>Date</th></tr>${rrKeys.map(k => `<tr><td>${k}</td><td>${fmtKg(st.rr[k].kg)} kg</td><td class="mut">${fmtDateY(st.rr[k].date)}</td></tr>`).join('')}</table>` : ''}
    ${x.desc ? `<h2>About</h2><p class="small" style="color:#cfd3d8">${esc(x.desc)}</p>` : ''}
@@ -830,12 +883,14 @@ function chartHTML(d) {
 // ---------- RECORDS ----------
 function viewRecords() {
   const events = [];
-  for (const w of S.workouts) for (const p of (S.pr.get(w.id) || [])) if (p.type !== 'vol') events.push({ ...p, w });
+  for (const w of S.workouts) for (const p of (S.pr.get(w.id) || [])) if (p.type !== 'vol' && (!p.eid || countsFor(w, p.eid))) events.push({ ...p, w });
+  let big = null;
+  for (const w of S.workouts) { const v = workoutVol(w); if (v > 0 && (!big || v > big.v)) big = { v, w }; }
   const seen = new Set(); const per = [];
   const use = usage();
   for (const [eid] of [...use.entries()].sort((a, b) => b[1] - a[1])) {
     if (seen.has(eid)) continue; seen.add(eid);
-    const st = exStats(eid); if (!st.n) continue;
+    const st = exStats(eid); if (!st.rn) continue;
     per.push({ x: exById(eid), st });
   }
   if (!per.length) return `<h1>Records</h1><p class="empty">No records yet.</p>`;
@@ -847,7 +902,8 @@ function viewRecords() {
    <h2>Training load</h2>
    <div class="seg"><button class="${days === 7 ? 'on' : ''}" data-a="mapDays" data-d="7">Last 7 days</button><button class="${days === 30 ? 'on' : ''}" data-a="mapDays" data-d="30">Last 30 days</button></div>
    ${vals.length ? bodyMapHTML(lv, `<div class="tiny mut" style="text-align:center">${top.map(([m, v]) => `${MUSCLE[m] || m} ${Math.round(v)}`).join(' · ')} sets</div>`) : '<p class="mut small">No workouts in this period.</p>'}
-   ${events.length ? `<h2>Latest records</h2><div class="card">${events.slice(0, 12).map(e => `<div class="row tap" style="padding:6px 0" data-a="openEx" data-id="${e.eid}"><div class="grow"><div class="ellip">${esc(exById(e.eid).name)}</div><div class="tiny mut">${PRLABEL[e.type]} · ${fmtDate(e.w.start)}</div>${e.set ? `<div class="tiny mut">${prWhere(e)}</div>` : ''}</div><span class="badge">${prVal(e)}</span></div>`).join('')}</div>` : ''}
+   ${big ? `<h2>Total volume</h2><div class="card tap row" data-a="openWorkout" data-id="${big.w.id}"><div class="grow"><div>Biggest workout</div><div class="tiny mut">${esc(big.w.name)} · ${fmtDateY(big.w.start)}</div></div><span class="badge">${fmtNum(big.v)} kg</span></div>` : ''}
+   ${events.length ? `<h2>Latest records</h2><div class="card">${events.slice(0, 12).map(e => `<div class="row tap" style="padding:6px 0" ${e.eid ? `data-a="openEx" data-id="${e.eid}"` : `data-a="openWorkout" data-id="${e.w.id}"`}><div class="grow"><div class="ellip">${esc(prName(e))}</div><div class="tiny mut">${PRLABEL[e.type]} · ${fmtDate(e.w.start)}</div>${e.set ? `<div class="tiny mut">${prWhere(e)}</div>` : ''}</div><span class="badge">${prVal(e)}</span></div>`).join('')}</div>` : ''}
    <h2>By exercise</h2>
    ${per.map(({ x, st }) => `<div class="li" data-a="openEx" data-id="${x.id}">${thumbHTML(x, 'thumb')}<div class="grow"><div class="ellip">${esc(x.name)}</div>
      <div class="tiny mut">${st.bw ? `Most reps: ${st.reps} · Most in a workout: ${st.totalReps}` : `1RM ≈ ${fmtKg(Math.round(st.rm * 10) / 10)} kg · Heaviest: ${fmtKg(st.kg)} kg · ${st.rmSet ? setStr(st.rmSet) : ''}`}</div></div></div>`).join('')}`;
@@ -1356,6 +1412,15 @@ const A = {
   moreHist() { S.histLimit = (S.histLimit || 60) + 100; render(); },
   moreExHist() { const t = topView(); t.lim = (t.lim || 15) + 50; render(); },
   openEx(el) { push({ v: 'exercise', id: el.dataset.id }); },
+  resetRecords(el) {
+    const id = el.dataset.id;
+    if (!confirm(`Start records over for ${exById(id).name}?\n\nHistory is kept. Records, rep records and weight suggestions will only count workouts from now on. You can restore the old records later.`)) return;
+    S.settings.recFrom = { ...(S.settings.recFrom || {}), [id]: Date.now() }; saveSettings(); computePRs(); render(); toast('Records start over from now');
+  },
+  restoreRecords(el) {
+    const r = { ...(S.settings.recFrom || {}) }; delete r[el.dataset.id];
+    S.settings.recFrom = r; saveSettings(); computePRs(); render(); toast('Old records restored');
+  },
   openWorkout(el) { push({ v: 'workout', id: el.dataset.id }); },
   check(el) {
     const ed = curEditor(); const { ei, si } = el.closest('.setrow').dataset; const e = ed.obj.ex[ei], s = e.sets[si];

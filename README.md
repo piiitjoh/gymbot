@@ -27,6 +27,11 @@ Open the app from its icon once while online. That saves the app and the animati
 - **More → Import from Hevy (CSV)** reads Hevy's own workout export (Hevy: Profile → Settings → Export & Import Data → Export Data → Export Workouts). Warm-up, drop and failure sets, RPE, kg or lbs, and distance/time are kept. Workouts already in Gymbot (same start time) are not imported twice.
 - **More → Export for Hevy (CSV)** writes your history as a Strong-format CSV, because Hevy only imports Strong files. In Hevy: Profile → Settings → Export & Import Data → Import Data → Import Strong CSV. Exercise names Hevy doesn't recognise become custom exercises there.
 
+## Records and suggestions
+- **Start records over:** on an exercise's page, *Start records over* resets its records, rep records and weight suggestions (for a new machine or technique). History is kept, and *Restore old records* undoes it. Stored in the settings, so it is part of the backup.
+- **Total workout volume:** the Records tab shows the biggest workout by total volume, and a new one counts as a record.
+- **Suggestions** use the first 3 working sets of last session; a 4th or later set is a bonus set and does not lower the suggestion.
+
 ## Update the app
 Change the files, bump `VERSION` in `sw.js` (e.g. `'v2'`) and push. The phone fetches the new version the next time the app is opened online, and your data is kept.
 

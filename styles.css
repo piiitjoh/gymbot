@@ -99,11 +99,15 @@ body.reordering .excard .exhead{padding-bottom:0}
 .prh .tro{color:#f5c542;margin-right:6px}
 
 /* rest bar */
-#restbar{position:fixed;left:8px;right:8px;bottom:calc(var(--navh) + var(--safeb) + 8px);background:#1d2633;border:1px solid #2f3f57;border-radius:14px;padding:10px 10px 10px 14px;z-index:15;box-shadow:0 8px 24px rgba(0,0,0,.5);overflow:hidden}
+#restbar{position:fixed;left:8px;right:8px;top:calc(var(--safet) + 6px);background:#1d2633;border:1px solid #2f3f57;border-radius:14px;padding:10px 10px 10px 14px;z-index:15;box-shadow:0 8px 24px rgba(0,0,0,.5);overflow:hidden}
 #restbar .prog{position:absolute;left:0;top:0;bottom:0;background:rgba(31,99,230,.22);transition:width .25s linear;pointer-events:none}
 #restbar .t{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums;min-width:74px;color:#ff9f1c;text-shadow:0 0 6px rgba(255,159,28,.85),0 0 16px rgba(255,120,0,.55)}
 #restbar.over{background:#2a1f12;border-color:#5a4319}
 #restbar .btn{padding:9px 10px;position:relative}
+/* while resting: headers stick below the rest bar, and focused inputs scroll clear of it */
+html.resting{scroll-padding-top:calc(var(--resth) + 120px)}
+html.resting .whead,html.resting .vhead,html.resting .search{top:calc(var(--resth) + 8px)}
+html.resting #main{padding-top:calc(var(--resth) + 18px)}
 
 /* lists */
 .li{display:flex;align-items:center;gap:10px;padding:9px 4px;border-bottom:1px solid var(--line)}
